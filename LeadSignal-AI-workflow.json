@@ -1,0 +1,273 @@
+{
+  "name": "LeadSignal AI - Lead Capture & Qualification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-1",
+      "name": "New Lead Received",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst normalized = {\n  uuid: `lead-${Date.now()}-${Math.random().toString(36).substr(2,9)}`,\n  source: raw.source || raw.platform || 'unknown',\n  campaign: (raw.campaign || raw.tort_type || '').toLowerCase(),\n  first_name: raw.first_name || raw.fname || '',\n  last_name: raw.last_name || raw.lname || '',\n  phone: raw.phone || raw.phone_number || '',\n  email: raw.email || '',\n  state: (raw.state || raw.us_state || '').toUpperCase(),\n  injury_date: raw.injury_date || raw.date_of_injury || '',\n  exposure_confirmed: raw.exposure_confirmed === true || raw.confirmed === 'yes',\n  submission_time: new Date().toISOString()\n};\nif (!normalized.phone && !normalized.email) {\n  throw new Error('Lead missing both phone and email — rejected');\n}\nreturn [{ json: normalized }];"
+      },
+      "id": "node-2",
+      "name": "Normalize Lead Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $input.first().json;\nconst HIGH_RISK_STATES = ['TX','CA','FL','NY','PA','OH','IL','GA','NC','MI'];\nconst VALID_CAMPAIGNS = ['depo_provera','afff','ozempic','hair_relaxer','roundup','talcum_powder','hernia_mesh','cpap'];\nconst TCPA_HOURS = { start: 8, end: 21 };\nconst now = new Date();\nconst currentHour = now.getHours();\nif (currentHour < TCPA_HOURS.start || currentHour >= TCPA_HOURS.end) {\n  return [{ json: { ...lead, compliance_status: 'outside_tcpa_hours', passed: false, reason: 'Contact outside permitted hours 8am-9pm' } }];\n}\nif (!lead.phone || lead.phone.length < 10) {\n  return [{ json: { ...lead, compliance_status: 'invalid_phone', passed: false } }];\n}\nconst stateScore = HIGH_RISK_STATES.includes(lead.state) ? 1.2 : 1.0;\nconst campaignValid = VALID_CAMPAIGNS.includes(lead.campaign);\nreturn [{ json: { ...lead, compliance_status: 'passed', passed: true, state_litigation_multiplier: stateScore, campaign_valid: campaignValid, compliance_timestamp: new Date().toISOString() } }];"
+      },
+      "id": "node-3",
+      "name": "Compliance Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a lead quality scoring model for a legal case acquisition company. Analyze this lead and return ONLY valid JSON with no explanation.\n\nLead Data:\n- Campaign: {{ $json.campaign }}\n- State: {{ $json.state }}\n- Exposure Confirmed: {{ $json.exposure_confirmed }}\n- Injury Date: {{ $json.injury_date }}\n- Source: {{ $json.source }}\n- State Litigation Multiplier: {{ $json.state_litigation_multiplier }}\n- Campaign Valid: {{ $json.campaign_valid }}\n\nReturn this exact JSON structure:\n{\n  \"lead_score\": <integer 0-100>,\n  \"classification\": <\"hot\" if score>80, \"warm\" if 50-80, \"cold\" if below 50>,\n  \"confidence\": <float 0-1>,\n  \"top_positive_factors\": [<list of 3 strings explaining score boost>],\n  \"top_negative_factors\": [<list of up to 2 strings explaining score reduction>],\n  \"human_review_required\": <true if confidence < 0.65>,\n  \"recommended_action\": <string>\n}",
+        "options": {
+          "temperature": 0.1,
+          "maxTokens": 500
+        }
+      },
+      "id": "node-4",
+      "name": "AI Lead Scorer",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        900,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o-mini",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "node-4-model",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1,
+      "position": [
+        900,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ JSON.parse($json.output).lead_score }}",
+              "rightValue": 80,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ]
+        }
+      },
+      "id": "node-5",
+      "name": "Hot Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://rest.gohighlevel.com/v1/contacts/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GHL_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "firstName",
+              "value": "={{ $('Normalize Lead Data').item.json.first_name }}"
+            },
+            {
+              "name": "lastName",
+              "value": "={{ $('Normalize Lead Data').item.json.last_name }}"
+            },
+            {
+              "name": "phone",
+              "value": "={{ $('Normalize Lead Data').item.json.phone }}"
+            },
+            {
+              "name": "email",
+              "value": "={{ $('Normalize Lead Data').item.json.email }}"
+            },
+            {
+              "name": "tags",
+              "value": "=[\"hot-lead\", \"{{ $('Normalize Lead Data').item.json.campaign }}\", \"ai-scored\"]"
+            },
+            {
+              "name": "customField",
+              "value": "={ \"lead_score\": {{ JSON.parse($json.output).lead_score }}, \"campaign\": \"{{ $('Normalize Lead Data').item.json.campaign }}\", \"uuid\": \"{{ $('Normalize Lead Data').item.json.uuid }}\" }"
+            }
+          ]
+        }
+      },
+      "id": "node-6",
+      "name": "Push to CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "=🔴 LOW QUALITY LEAD\nUUID: {{ $('Normalize Lead Data').item.json.uuid }}\nCampaign: {{ $('Normalize Lead Data').item.json.campaign }}\nState: {{ $('Normalize Lead Data').item.json.state }}\nScore: {{ JSON.parse($('AI Lead Scorer').item.json.output).lead_score }}\nAction: Added to cold nurture list"
+            }
+          ]
+        }
+      },
+      "id": "node-7",
+      "name": "Add to Nurture List",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "New Lead Received": {
+      "main": [
+        [
+          {
+            "node": "Normalize Lead Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Lead Data": {
+      "main": [
+        [
+          {
+            "node": "Compliance Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compliance Gate": {
+      "main": [
+        [
+          {
+            "node": "AI Lead Scorer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Lead Scorer": {
+      "main": [
+        [
+          {
+            "node": "Hot Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Lead Scorer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hot Lead?": {
+      "main": [
+        [
+          {
+            "node": "Push to CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Add to Nurture List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "error-handler-workflow"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}
